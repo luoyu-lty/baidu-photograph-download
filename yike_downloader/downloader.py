@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from requests.adapters import HTTPAdapter
 from tqdm import tqdm
 from urllib3.util.retry import Retry
 
-from yike_downloader.api import BaiduSafeSession, DEFAULT_USER_AGENT, is_baidu_cookie_host
+from yike_downloader.api import ApiError, BaiduSafeSession, DEFAULT_USER_AGENT, is_baidu_cookie_host
 from yike_downloader.linker import apply_mtime, link_or_copy, plan_file_targets
 from yike_downloader.reporter import FailureDetail, RunSummary
 from yike_downloader.store import StateStore, WorkItem
@@ -54,6 +55,17 @@ def calculate_md5(filepath: Path, chunk_size: int = 1024 * 512) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _is_poisoned_json_part(part_path: Path, current_size: int) -> bool:
+    if current_size <= 0:
+        return False
+    try:
+        with open(part_path, "rb") as f:
+            raw = f.read(64).lstrip()
+    except OSError:
+        return False
+    return raw.startswith(b'{"errno"') or raw.startswith(b'{"error')
 
 
 class DownloadEngine:
@@ -208,6 +220,15 @@ class DownloadEngine:
             rel = str(primary_target)
         self.store.mark_done(item.fsid, rel)
 
+    def _resolve_dlink(self, fsid: int, fallback_cached_dlink: str | None) -> tuple[str, bool]:
+        """Prefer quota-free /youai/file/v2/download; fall back to album cached_dlink for shared items."""
+        try:
+            return self.api.get_download_link(fsid), False
+        except Exception:
+            if fallback_cached_dlink:
+                return fallback_cached_dlink, True
+            raise
+
     def _stream_to_part(self, url: str, part_path: Path, expected_size: int) -> tuple[int, int]:
         if self._cancel_event.is_set():
             raise _CancelledError()
@@ -215,7 +236,9 @@ class DownloadEngine:
         offset = 0
         if part_path.exists():
             current = part_path.stat().st_size
-            if expected_size > 0 and current > expected_size:
+            if _is_poisoned_json_part(part_path, current):
+                part_path.unlink(missing_ok=True)
+            elif expected_size > 0 and current > expected_size:
                 part_path.unlink(missing_ok=True)
             elif expected_size > 0 and current == expected_size:
                 return 200, 0
@@ -230,6 +253,24 @@ class DownloadEngine:
             if resp.status_code in (401, 403, 410, 416):
                 return resp.status_code, 0
             resp.raise_for_status()
+
+            # Guard against Baidu HTTP 200 JSON error responses (e.g. {"errno":50000,...})
+            # so we NEVER write JSON error payloads into .part!
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            clen_raw = resp.headers.get("Content-Length")
+            clen = int(clen_raw) if (clen_raw and clen_raw.isdigit()) else -1
+            if "application/json" in ctype and (clen < 0 or clen <= 4096):
+                raw_text = resp.content[:4096].decode("utf-8", errors="replace").strip()
+                try:
+                    err_obj = json.loads(raw_text)
+                except ValueError:
+                    err_obj = None
+                if isinstance(err_obj, dict) and ("errno" in err_obj or "error_code" in err_obj):
+                    err_code = err_obj.get("errno", err_obj.get("error_code"))
+                    raise ApiError(
+                        f"下载接口返回错误 JSON (errno={err_code}): {raw_text}",
+                        errno=err_code if isinstance(err_code, int) else None,
+                    )
 
             if offset > 0 and resp.status_code == 206:
                 mode = "ab"
@@ -284,15 +325,13 @@ class DownloadEngine:
             if self._cancel_event.is_set():
                 return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
             try:
-                dlink = cached_dlink or self.api.get_download_link(item.fsid)
+                dlink, used_cached = self._resolve_dlink(item.fsid, cached_dlink)
                 status_code, written = self._stream_to_part(dlink, part_path, item.size)
                 total_written += written
 
-                if status_code in (401, 403, 410) and cached_dlink:
-                    self.logger.debug("缓存直链已过期 (fsid=%s, HTTP %s)，刷新直链重试", item.fsid, status_code)
+                if status_code in (401, 403, 410) and used_cached:
                     self.store.clear_cached_dlink(item.fsid)
                     cached_dlink = None
-                    # Update dlink in-place so a subsequent 416 retry uses the fresh link!
                     dlink = self.api.get_download_link(item.fsid)
                     status_code, written2 = self._stream_to_part(dlink, part_path, item.size)
                     total_written += written2
@@ -310,7 +349,7 @@ class DownloadEngine:
 
                 actual_size = part_path.stat().st_size
                 if item.size > 0 and actual_size != item.size:
-                    if actual_size > item.size:
+                    if actual_size > item.size or _is_poisoned_json_part(part_path, actual_size):
                         part_path.unlink(missing_ok=True)
                     raise ValueError(f"文件大小不匹配 (预期 {item.size} 字节, 实际 {actual_size} 字节)")
 
