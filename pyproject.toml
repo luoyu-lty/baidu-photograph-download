@@ -1,0 +1,10 @@
+[project]
+name = "baidu-photograph-download"
+version = "2.0.0"
+description = "百度一刻相册命令行一键全量备份工具（时间线 + 相册双视图硬链接零冗余下载）"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28.0",
+    "tqdm>=4.65.0",
+]

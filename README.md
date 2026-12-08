@@ -13,11 +13,13 @@
 
 ## 环境与依赖
 
-需要 **Python 3.10+**，安装依赖：
+推荐使用 **[uv](https://docs.astral.sh/uv/)** 管理虚拟环境与依赖（需要 **Python 3.10+**）：
 
 ```bash
-pip install -r requirements.txt
+uv sync
 ```
+
+（若不使用 `uv`，也可自行创建虚拟环境后执行 `pip install -r requirements.txt`。）
 
 ## 配置准备（隐私安全隔离）
 
@@ -44,29 +46,29 @@ pip install -r requirements.txt
 ### 1. 一键全量下载（时间线 + 所有相册双视图）
 
 ```bash
-python main.py
+uv run main.py
 ```
 
 ### 2. 常用可选参数
 
 ```bash
 # 小批量试运行（例如先测试前 10 个文件）
-python main.py --limit 10
+uv run main.py --limit 10
 
 # 仅下载时间线（按 YYYY-MM-DD 日期目录归档）
-python main.py --mode timeline
+uv run main.py --mode timeline
 
 # 仅下载所有相册
-python main.py --mode albums
+uv run main.py --mode albums
 
 # 仅下载指定名称的一个或多个相册
-python main.py --album "相机" --album "微信"
+uv run main.py --album "相机" --album "微信"
 
 # 跳过云端列表扫描，直接基于本地数据库继续断点下载或仅重试上次失败的文件
-python main.py --skip-sync --retry-failed
+uv run main.py --skip-sync --retry-failed
 
 # 自定义并发线程数、直链请求速率（防 50005 频控）与输出目录
-python main.py --workers 12 --qps 8 --output "D:/Backup/YikePhotos"
+uv run main.py --workers 12 --qps 8 --output "D:/Backup/YikePhotos"
 ```
 
 ## 输出目录结构
