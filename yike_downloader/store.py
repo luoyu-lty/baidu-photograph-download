@@ -302,12 +302,14 @@ class StateStore:
 
         # Place dated items ('YYYY-MM-DD') ahead of 'unknown-date' (since ASCII 'u' > '2').
         # When limit > 0 (and not --retry-failed), omit status bucket so repeated `--limit N` runs are idempotent.
+        # On full runs (limit == 0), check 'done' items upfront (0.05ms local stat -> instant skip count)
+        # followed immediately by healing 'failed' items, then 'pending' items.
         date_order = "CASE WHEN capture_date = 'unknown-date' THEN 1 ELSE 0 END ASC, capture_date DESC, fsid ASC"
         if limit > 0 and not retry_failed_only:
             order_sql = date_order
         else:
             order_sql = (
-                "CASE WHEN status = 'failed' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END, "
+                "CASE WHEN status = 'done' THEN 0 WHEN status = 'failed' THEN 1 ELSE 2 END, "
                 f"{date_order}"
             )
 

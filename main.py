@@ -62,8 +62,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--workers",
         type=int,
-        default=16,
-        help="并发下载线程数（默认: 16）",
+        default=12,
+        help="并发下载线程数（默认: 12）",
+    )
+    parser.add_argument(
+        "--qps",
+        type=float,
+        default=8.0,
+        help="向一刻相册申请下载直链的最大请求速率（次/秒，默认: 8.0，0 表示不限速；防 50005 频控）",
     )
     parser.add_argument(
         "--retries",
@@ -104,6 +110,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--album 不能与 --mode timeline 同时使用；请改用 --mode albums 或省略 --mode")
     if args.workers < 1:
         parser.error("--workers 必须大于等于 1")
+    if args.qps < 0:
+        parser.error("--qps 不能为负数")
     if args.retries < 1:
         parser.error("--retries 必须大于等于 1")
     if args.limit < 0:
@@ -227,11 +235,14 @@ def run_cli(argv: list[str] | None = None, base_url: str = DEFAULT_BASE_URL) -> 
     logger.info("已加载配置: %s", config.source_path)
     db_path = output_dir / ".state" / "yike.db"
 
+    dlink_interval = (1.0 / args.qps) if (args.qps > 0 and base_url == DEFAULT_BASE_URL) else 0.0
+
     try:
         with StateStore(db_path) as store, YikeApiClient(
             config=config,
             base_url=base_url,
             pool_maxsize=max(16, args.workers * 2),
+            dlink_interval=dlink_interval,
         ) as api:
             try:
                 if not args.skip_sync:

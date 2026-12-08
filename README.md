@@ -65,8 +65,8 @@ python main.py --album "相机" --album "微信"
 # 跳过云端列表扫描，直接基于本地数据库继续断点下载或仅重试上次失败的文件
 python main.py --skip-sync --retry-failed
 
-# 自定义并发线程数与输出目录
-python main.py --workers 16 --output "D:/Backup/YikePhotos"
+# 自定义并发线程数、直链请求速率（防 50005 频控）与输出目录
+python main.py --workers 12 --qps 8 --output "D:/Backup/YikePhotos"
 ```
 
 ## 输出目录结构

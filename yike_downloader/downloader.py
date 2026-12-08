@@ -17,7 +17,14 @@ from requests.adapters import HTTPAdapter
 from tqdm import tqdm
 from urllib3.util.retry import Retry
 
-from yike_downloader.api import ApiError, BaiduSafeSession, DEFAULT_USER_AGENT, is_baidu_cookie_host
+from yike_downloader.api import (
+    ApiError,
+    BaiduSafeSession,
+    DEFAULT_USER_AGENT,
+    RATE_LIMIT_ERRNOS,
+    RateLimitError,
+    is_baidu_cookie_host,
+)
 from yike_downloader.linker import apply_mtime, link_or_copy, plan_file_targets
 from yike_downloader.reporter import FailureDetail, RunSummary
 from yike_downloader.store import StateStore, WorkItem
@@ -78,7 +85,8 @@ class DownloadEngine:
         max_retries: int = 3,
         chunk_size: int = 1024 * 512,
         timeout: float = 60.0,
-        retry_backoff: float = 0.2,
+        retry_backoff: float = 0.3,
+        rate_limit_cooldowns: tuple[float, ...] = (15.0, 30.0, 60.0, 90.0, 120.0, 180.0),
         show_progress: bool = True,
         logger: logging.Logger | None = None,
     ) -> None:
@@ -90,9 +98,12 @@ class DownloadEngine:
         self.chunk_size = max(16384, int(chunk_size))
         self.timeout = timeout
         self.retry_backoff = retry_backoff
+        self.rate_limit_cooldowns = tuple(rate_limit_cooldowns) or (15.0, 30.0, 60.0)
         self.show_progress = show_progress
         self.logger = logger or logging.getLogger(__name__)
         self._cancel_event = threading.Event()
+        self._rl_lock = threading.Lock()
+        self._rl_resume_at: float = 0.0
         self._api_host = str(getattr(self.api, "api_host", "") or "").lower()
 
         self._session = self._build_session()
@@ -221,13 +232,37 @@ class DownloadEngine:
         self.store.mark_done(item.fsid, rel)
 
     def _resolve_dlink(self, fsid: int, fallback_cached_dlink: str | None) -> tuple[str, bool]:
-        """Prefer quota-free /youai/file/v2/download; fall back to album cached_dlink for shared items."""
+        """Prefer multi-channel file/v2 & file/v1 download; fall back to album cached_dlink if available."""
         try:
             return self.api.get_download_link(fsid), False
+        except RateLimitError:
+            if fallback_cached_dlink:
+                return fallback_cached_dlink, True
+            raise
         except Exception:
             if fallback_cached_dlink:
                 return fallback_cached_dlink, True
             raise
+
+    def _wait_for_rate_limit_cooldown(self, rl_round: int, err: RateLimitError) -> bool:
+        """Coordinates a single global cooldown pause across all worker threads. Returns False if cancelled."""
+        delay = self.rate_limit_cooldowns[min(rl_round, len(self.rate_limit_cooldowns) - 1)]
+        with self._rl_lock:
+            now = time.monotonic()
+            if self._rl_resume_at <= now + 0.02:
+                self._rl_resume_at = now + delay
+                self.logger.warning(
+                    "触发一刻相册全局频控 (errno=%s)，所有线程暂停冷却 %.1f 秒后自动恢复...",
+                    err.errno,
+                    delay,
+                )
+            wait_sec = max(0.0, self._rl_resume_at - now)
+        if wait_sec > 0 and self._cancel_event.wait(wait_sec):
+            return False
+        reset_fn = getattr(self.api, "reset_channel_cooldowns", None)
+        if callable(reset_fn):
+            reset_fn()
+        return not self._cancel_event.is_set()
 
     def _stream_to_part(self, url: str, part_path: Path, expected_size: int) -> tuple[int, int]:
         if self._cancel_event.is_set():
@@ -267,9 +302,15 @@ class DownloadEngine:
                     err_obj = None
                 if isinstance(err_obj, dict) and ("errno" in err_obj or "error_code" in err_obj):
                     err_code = err_obj.get("errno", err_obj.get("error_code"))
+                    errno_int = err_code if isinstance(err_code, int) else None
+                    if errno_int in RATE_LIMIT_ERRNOS:
+                        raise RateLimitError(
+                            f"下载接口返回频控 JSON (errno={err_code}): {raw_text}",
+                            errno=errno_int,
+                        )
                     raise ApiError(
                         f"下载接口返回错误 JSON (errno={err_code}): {raw_text}",
-                        errno=err_code if isinstance(err_code, int) else None,
+                        errno=errno_int,
                     )
 
             if offset > 0 and resp.status_code == 206:
@@ -321,9 +362,21 @@ class DownloadEngine:
         last_error = "未知下载错误"
         total_written = 0
 
-        for attempt in range(1, self.max_retries + 1):
+        attempt = 1
+        rl_round = 0
+        max_rl_rounds = len(self.rate_limit_cooldowns)
+
+        while attempt <= self.max_retries:
             if self._cancel_event.is_set():
                 return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+
+            # Respect any active global rate-limit pause before starting a new request
+            with self._rl_lock:
+                active_wait = max(0.0, self._rl_resume_at - time.monotonic())
+            if active_wait > 0 and self._cancel_event.wait(active_wait):
+                return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+
+            used_cached = False
             try:
                 dlink, used_cached = self._resolve_dlink(item.fsid, cached_dlink)
                 status_code, written = self._stream_to_part(dlink, part_path, item.size)
@@ -341,6 +394,8 @@ class DownloadEngine:
                     status_code, written3 = self._stream_to_part(dlink, part_path, item.size)
                     total_written += written3
 
+                if status_code == 429:
+                    raise RateLimitError("下载节点触发频控 (HTTP 429)", errno=429, http_status=429)
                 if status_code in (401, 403, 410, 416):
                     raise RuntimeError(f"HTTP {status_code} 下载被拒绝")
 
@@ -367,6 +422,23 @@ class DownloadEngine:
 
             except _CancelledError:
                 return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+            except RateLimitError as exc:
+                if self._cancel_event.is_set():
+                    return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+                last_error = str(exc)
+                if used_cached and cached_dlink is not None:
+                    cached_dlink = None
+                    try:
+                        self.store.clear_cached_dlink(item.fsid)
+                    except Exception:
+                        pass
+                if rl_round < max_rl_rounds:
+                    if not self._wait_for_rate_limit_cooldown(rl_round, exc):
+                        return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+                    rl_round += 1
+                    continue
+                # Exhausted all global rate-limit cooldown rounds
+                break
             except Exception as exc:
                 if self._cancel_event.is_set():
                     return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
@@ -389,6 +461,7 @@ class DownloadEngine:
                     delay = min(self.retry_backoff * (2 ** (attempt - 1)), 5.0)
                     if self._cancel_event.wait(delay):
                         return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
+                attempt += 1
 
         if self._cancel_event.is_set():
             return _TaskOutcome(kind="cancelled", bytes_downloaded=total_written)
