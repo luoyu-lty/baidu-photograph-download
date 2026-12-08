@@ -1,46 +1,91 @@
 # 一刻相册一键下载
-一刻相册一键全部下载
 
-多线程下载+断点重续+检测重复文件+重新下载失败文件+记录日志+自动创建目录+下载总结
-## 依赖
-基于Python3的脚本，因此首先你得有Python3
-### 安装第三方库
-#### 发送 HTTP 请求
+百度「一刻相册」命令行一键全量备份工具。
+
+## 核心特性
+
+- **一键全自动流水线**：单条命令自动完成「鉴权校验 → 时间线与相册元数据同步 → 多线程流式下载 → 校验与归档」。
+- **双视图零冗余存储（硬链接）**：同时生成 `timeline/YYYY-MM-DD/`（按拍摄日期浏览）和 `albums/<相册名>/`（按相册分类浏览）两套目录视图；同一张照片/视频只下载一次并通过文件系统硬链接共享，**不占用双倍磁盘空间**（不支持硬链接的文件系统自动回退为复制）。
+- **无大小上限 & 安全断点续传**：移除大文件体积限制，支持数 GB 长视频流式下载；严格区分 HTTP `206` 续传与 `200` 全量回退，配合百度官方 **MD5 + 文件大小** 双重校验与原子重命名，杜绝残损或拼接错乱文件。
+- **元数据与时间完整还原**：SQLite（WAL 模式）本地持久化状态，告别海量 `.json` 碎文件；无 EXIF 的视频与截图自动回退 `shoot_time / ctime / mtime`，并自动将本地文件的修改时间还原为真实拍摄时间。
+- **同名防覆盖 & Windows 路径净化**：同一目录内不同照片若同名，自动追加短 `fsid` 后缀防覆盖；自动过滤相册名和文件名中的非法字符。
+- **结果总结落盘**：每次运行结束自动生成 `photograph/download_summary.txt`，记录成功/跳过/失败统计，并在下一行逐条列出所有失败文件名与具体错误原因。
+
+## 环境与依赖
+
+需要 **Python 3.10+**，安装依赖：
+
+```bash
+pip install -r requirements.txt
 ```
-pip install requests
+
+## 配置准备（隐私安全隔离）
+
+1. 打开 [一刻相册网页端](https://photo.baidu.com/) 并登录，按 `F12` 打开开发者工具，切换到 **网络 (Network)** → **Fetch/XHR**。
+2. 刷新页面，点击任意 `list?clienttype=70...` 请求：
+   - 在 **请求标头 (Request Headers)** 中复制完整的 `Cookie`；
+   - 在 **负载 (Payload)** 中复制 `bdstoken`。
+3. 将仓库中的 `settings.json` 复制一份并重命名为 **`settings.local.json`**（该文件已被 `.gitignore` 自动忽略，防止误将个人隐私提交到 Git），填入你的 `bdstoken` 与 `Cookie`：
+
+```json
+{
+    "clienttype": 70,
+    "bdstoken": "填入你复制的bdstoken",
+    "need_thumbnail": 1,
+    "need_filter_hidden": 0,
+    "Cookie": "填入你复制的完整Cookie"
+}
 ```
-#### 显示进度条
+
+> 若 `Cookie` 字符串内部包含双引号 `"`，请在 JSON 中使用 `\"` 转义。
+
+## 使用方法
+
+### 1. 一键全量下载（时间线 + 所有相册双视图）
+
+```bash
+python main.py
 ```
-pip install tqdm
+
+### 2. 常用可选参数
+
+```bash
+# 小批量试运行（例如先测试前 10 个文件）
+python main.py --limit 10
+
+# 仅下载时间线（按 YYYY-MM-DD 日期目录归档）
+python main.py --mode timeline
+
+# 仅下载所有相册
+python main.py --mode albums
+
+# 仅下载指定名称的一个或多个相册
+python main.py --album "相机" --album "微信"
+
+# 跳过云端列表扫描，直接基于本地数据库继续断点下载或仅重试上次失败的文件
+python main.py --skip-sync --retry-failed
+
+# 自定义并发线程数与输出目录
+python main.py --workers 16 --output "D:/Backup/YikePhotos"
 ```
-## 准备
-打开一刻相册网页端，按下F12，在DevTools内点击上方的`网络`，然后点击`Fetch/XHR`进行筛选。
 
-![image](https://github.com/user-attachments/assets/ddbc2d08-ee89-4d47-b1a8-2363a7929e32)
+## 输出目录结构
 
-
-点击列表的list?celienttype=70……，在请求标头找到`cookie`.三击全选复制。
-
-![image](https://github.com/user-attachments/assets/f1f5b3d4-04dc-48a1-af52-e23f741d43bb)
-
-
-点击上方负载，双击`bdstoken`的字段。
-
-![image](https://github.com/user-attachments/assets/5fcfd587-91e4-4dfe-8380-efc12a55e6ce)
-
-在`settings.json`里面，填写对应的`bdstoken`和`Cookie`，如果`Cookie`值中有双引号，则用转义字符`\"`代替双引号`"`
-
-![image](https://github.com/user-attachments/assets/d5590d6b-d8b3-4803-85d4-4c937aff8f16)
-
-## 运行
-cmd进入py文件所在目录，先找照片的元数据
+```text
+photograph/
+├── .state/
+│   └── yike.db               # SQLite 元数据与断点状态数据库
+├── download.log              # 详细运行日志
+├── download_summary.txt      # 运行结果总结（成功/失败统计及失败原因明细）
+├── timeline/
+│   └── 2026-11-23/
+│       └── IMG_20261123_141838.jpg
+└── albums/
+    ├── 相机/
+    │   └── IMG_20261123_141838.jpg
+    └── 微信/
 ```
-python photographListDownload.py
-```
-然后运行下载
-```
-python photographDownload.py
-```
-等待完成即可
-## 注意
-你所有复制的数据包含你的隐私数据，请勿告诉他人。
+
+## 注意事项
+
+你从浏览器复制的 `Cookie` 与 `bdstoken` 属于个人账号敏感凭证，请仅保存在本地 `settings.local.json` 中，切勿泄露给他人或上传至公开仓库。

@@ -1,0 +1,27 @@
+# Sensitive local configuration
+settings.local.json
+
+# Downloaded media, SQLite state, logs, and summary reports
+photograph/
+json/
+*.log
+download_history.json
+failed_downloads.json
+download_summary.txt
+
+# Local docs, specs, plans, and test directory (per user preference)
+docs/
+tests/
+
+# Python / IDE / OS artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
