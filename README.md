@@ -96,6 +96,51 @@ photograph/
     └── 微信/
 ```
 
+## 不使用 uv 的传统运行方式（Python + pip）
+
+如果电脑上没有安装 `uv`，只要安装了 **Python 3.10+**，同样可以直接通过内置 `venv` 和 `pip` 运行：
+
+### 1. 创建并激活虚拟环境（推荐，保持全局环境干净）
+
+**Windows（CMD）：**
+```cmd
+python -m venv .venv
+.venv\Scripts\activate.bat
+```
+
+**Windows（PowerShell）：**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+**macOS / Linux：**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### 2. 安装依赖
+
+```bash
+pip install -r requirements.txt
+```
+
+### 3. 运行脚本
+
+把前文所有 `uv run main.py` 替换为 `python main.py` 即可，例如：
+
+```bash
+# 一键全量下载
+python main.py
+
+# 小批量测试前 10 个文件
+python main.py --limit 10
+
+# 跳过元数据扫描直接断点续传
+python main.py --skip-sync
+```
+
 ## 注意事项
 
 你从浏览器复制的 `Cookie` 与 `bdstoken` 属于个人账号敏感凭证，请仅保存在本地 `settings.local.json` 中，切勿泄露给他人或上传至公开仓库。
