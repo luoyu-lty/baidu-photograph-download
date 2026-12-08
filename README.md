@@ -21,13 +21,23 @@ uv sync
 
 （若不使用 `uv`，也可自行创建虚拟环境后执行 `pip install -r requirements.txt`。）
 
-## 配置准备（隐私安全隔离）
+## 配置准备（图文步骤）
 
-1. 打开 [一刻相册网页端](https://photo.baidu.com/) 并登录，按 `F12` 打开开发者工具，切换到 **网络 (Network)** → **Fetch/XHR**。
-2. 刷新页面，点击任意 `list?clienttype=70...` 请求：
-   - 在 **请求标头 (Request Headers)** 中复制完整的 `Cookie`；
-   - 在 **负载 (Payload)** 中复制 `bdstoken`。
-3. 将仓库中的 `settings.json` 复制一份并重命名为 **`settings.local.json`**（该文件已被 `.gitignore` 自动忽略，防止误将个人隐私提交到 Git），填入你的 `bdstoken` 与 `Cookie`：
+1. 打开 [一刻相册网页端](https://photo.baidu.com/) 并登录，按下 `F12`，在 DevTools 内点击上方的 **网络 (Network)**，然后点击 **Fetch/XHR** 进行筛选。
+
+![image](https://github.com/user-attachments/assets/ddbc2d08-ee89-4d47-b1a8-2363a7929e32)
+
+2. 刷新页面，点击列表中的 `list?clienttype=70...` 请求，在 **请求标头 (Request Headers)** 中找到 `cookie`，三击全选复制。
+
+![image](https://github.com/user-attachments/assets/f1f5b3d4-04dc-48a1-af52-e23f741d43bb)
+
+3. 点击上方的 **负载 (Payload)**，双击 `bdstoken` 的值并复制。
+
+![image](https://github.com/user-attachments/assets/5fcfd587-91e4-4dfe-8380-efc12a55e6ce)
+
+4. 将仓库中的 `settings.json` 复制一份并重命名为 **`settings.local.json`**（推荐，该文件已被 `.gitignore` 忽略防泄露；直接填在 `settings.json` 中也可运行），填写对应的 `bdstoken` 和 `Cookie`。如果 `Cookie` 值中有双引号 `"`，请用转义字符 `\"` 代替：
+
+![image](https://github.com/user-attachments/assets/d5590d6b-d8b3-4803-85d4-4c937aff8f16)
 
 ```json
 {
@@ -38,8 +48,6 @@ uv sync
     "Cookie": "填入你复制的完整Cookie"
 }
 ```
-
-> 若 `Cookie` 字符串内部包含双引号 `"`，请在 JSON 中使用 `\"` 转义。
 
 ## 使用方法
 
